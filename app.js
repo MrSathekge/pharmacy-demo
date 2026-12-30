@@ -71,28 +71,36 @@ $('#mic', stage).onclick = e => { const t = media?.getAudioTracks()[0]; if (t) {
 $('#cam', stage).onclick = e => { const t = media?.getVideoTracks()[0]; if (t) { t.enabled = !t.enabled; e.target.textContent = t.enabled ? 'Camera off' : 'Camera on'; } };
 
 /* ---------- shared ---------- */
-const LABEL = { waiting: 'Waiting', in_call: 'In consult', ordered: 'Awaiting payment', claim: 'Medical aid check', paid: 'Paid, ready to pack', packed: 'Packed', out: 'On its way', done: 'Complete', advice: 'Advice given', referred: 'Referred' };
+const LABEL = { waiting: 'Waiting', in_call: 'In consult', ordered: 'Awaiting payment', till: 'Paying at till', claim: 'Medical aid check', paid: 'Paid', out: 'With driver', done: 'Complete', advice: 'Advice given', referred: 'Referred' };
 const lines = o => `<ul class="lines">${o.items.map(i => `<li><span>${i.qty} × ${esc(i.name)}<small>${esc(i.directions)}</small></span><b>${rand(i.qty * i.price)}</b></li>`).join('')}</ul>`;
-const totals = (o, fulfil) => { const d = fulfil === 'delivery' ? PHARMACY.deliveryFee : 0; return `<p class="sum"><span>${d ? 'Delivery' : 'Collect in store'}</span><span>${rand(d)}</span></p><p class="sum total"><span>Total</span><span>${rand(o.subtotal + d)}</span></p>`; };
+const fee = o => o.fulfil === 'delivery' ? PHARMACY.deliveryFee : 0;
+const total = o => o.subtotal + fee(o);
+const due = o => Math.max(0, Math.round((total(o) - (o.covered || 0)) * 100) / 100);
+const row = (a, b, c = '') => `<p class="sum ${c}"><span>${a}</span><span>${b}</span></p>`;
+const totals = o => row('Medicine', rand(o.subtotal)) + (o.fulfil ? row(o.fulfil === 'delivery' ? 'Delivery' : 'Collect in store', rand(fee(o))) : '') + (o.covered ? row('Medical aid pays', '-' + rand(o.covered)) : '') + row(o.covered ? 'Patient pays' : 'Total', rand(due(o)), 'total');
+const qrSvg = url => { const q = qrcode(0, 'M'); q.addData(url); q.make(); return q.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); };
 
 /* ---------- pharmacist ---------- */
 function pharmacist() {
   document.body.className = 'desk';
-  const KEY = 'pharmacy-demo';
+  const KEY = 'pharmacy-demo-2';
+  const code8 = () => [...crypto.getRandomValues(new Uint8Array(8))].map(n => 'abcdefghjkmnpqrstuvwxyz23456789'[n % 31]).join('');
   let S; try { S = JSON.parse(localStorage.getItem(KEY)); } catch { S = null; }
-  if (!S?.code || !S.cases) S = { code: [...crypto.getRandomValues(new Uint8Array(8))].map(n => 'abcdefghjkmnpqrstuvwxyz23456789'[n % 31]).join(''), next: 1, cases: {} };
+  if (!S?.code || !S.cases) S = { code: code8(), till: code8(), driver: code8(), next: 1, cases: {} };
   const save = () => localStorage.setItem(KEY, JSON.stringify(S));
   save();
-  const conns = {}; let current = null, callCase = null, peer;
-  const link = location.href.split('#')[0] + '#p=' + S.code;
+  const conns = {}, staffConns = new Set(); let current = null, callCase = null, peer;
+  const base = location.href.split('#')[0], link = base + '#p=' + S.code;
   const local = ['localhost', '127.0.0.1'].includes(location.hostname);
   app.innerHTML = `<aside><h1>Patients</h1><div id="queue"></div>
     <details id="invite" open><summary>Patient link</summary><div id="qr"></div><input id="link" readonly aria-label="Patient link" value="${esc(link)}"><button id="copy">Copy link</button>
     ${local ? '<p class="hint">This link only works on this computer. Put the demo online to use a phone.</p>' : ''}</details>
+    <details open><summary>Staff screens</summary>${['till', 'driver'].map(x => `<div class="staff"><a target="_blank" rel="noopener" href="${esc(base + '#' + x[0] + '=' + S.code + '-' + S[x])}">Open ${x} screen</a><button data-copy="${x}">Copy link</button></div>`).join('')}<p class="hint">Open these on this computer, or send the link to another phone or laptop.</p></details>
     <label class="tick permit"><input type="checkbox" id="permit"> <span>I hold a PCDT permit<small>Demo switch. Unlocks listed Schedule 3 to 5 medicines.</small></span></label>
     <button id="reset" class="quiet">Clear demo</button></aside><div id="work"><div id="info"></div><div id="act"></div></div>`;
   $('#work').insertBefore(stage, $('#act'));
-  if (!local) { const q = qrcode(0, 'M'); q.addData(link); q.make(); $('#qr').innerHTML = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); }
+  if (!local) $('#qr').innerHTML = qrSvg(link);
+  $$('[data-copy]').forEach(b => b.onclick = async () => { try { await navigator.clipboard.writeText(base + '#' + b.dataset.copy[0] + '=' + S.code + '-' + S[b.dataset.copy]); b.textContent = 'Copied'; } catch { b.textContent = 'Copy failed'; } });
   $('#copy').onclick = async e => { try { await navigator.clipboard.writeText(link); e.target.textContent = 'Copied'; } catch { $('#link').select(); } };
   const allowed = m => m.s <= MAX_SCHEDULE || (!!S.permit && m.s <= PERMIT_MAX && !!m.treats);
   $('#permit').checked = !!S.permit;
@@ -107,6 +115,7 @@ function pharmacist() {
   function push(c) {
     save();
     const k = conns[c.id];
+    staffConns.forEach(sendStaff);
     if (k?.open) k.send({ t: 'view', v: { num: c.num, status: c.status, message: c.message, order: c.order, ahead: Object.values(S.cases).filter(x => x.status === 'waiting' && x.num < c.num).length } });
   }
   function set(c, status) {
@@ -175,37 +184,66 @@ function pharmacist() {
       if (picked.some(m => !d.items[m.id].directions.trim())) return fail('Add directions for each medicine.');
       if (picked.some(m => m.s > MAX_SCHEDULE && !m.treats.includes(d.items[m.id].reason))) return fail('Choose the condition for each Schedule 3 to 5 medicine.');
       const items = picked.map(m => ({ ...(m.s > MAX_SCHEDULE && { s: m.s, reason: d.items[m.id].reason }), name: m.name, price: m.price, qty: d.items[m.id].qty, directions: text(d.items[m.id].directions, 200) }));
-      c.order = { items, subtotal: items.reduce((n, i) => n + i.qty * i.price, 0) };
+      c.order = { ref: 'RX' + String(c.num).padStart(4, '0'), items, subtotal: items.reduce((n, i) => n + i.qty * i.price, 0), paid: [] };
+      log(c, 'Pharmacist sent the order to the patient and the till');
       finish('ordered');
     };
     const needMsg = status => () => c.status !== 'in_call' ? fail('Speak to the patient on video first.') : d.message.trim() ? finish(status) : fail('Write a message to the patient first.');
     $('#adv').onclick = needMsg('advice'); $('#ref').onclick = needMsg('referred');
   }
   function order(c, act) {
-    const o = c.order, p = o?.pay;
+    const o = c.order;
     let h = c.message ? `<h3>Message sent</h3><p>${esc(c.message)}</p>` : '';
     if (o) {
-      h += `<h3>Order</h3>${lines(o)}${p ? totals(o, o.fulfil) : `<p class="sum total"><span>Medicine</span><span>${rand(o.subtotal)}</span></p>`}`;
+      h += `<h3>Order ${o.ref}</h3>${lines(o)}${totals(o)}`;
       h += o.items.filter(i => i.reason).map(i => `<p class="hint">Supplied under permit: ${esc(i.name)}, Schedule ${i.s}, for ${esc(i.reason.toLowerCase())}.</p>`).join('');
-      if (p) h += `<p>${p.method === 'aid' ? `Medical aid: ${esc(p.scheme)}, member ${esc(p.member)}` : 'Paid by card (demo)'}. ${o.fulfil === 'delivery' ? 'Deliver to ' + esc(c.intake.address) : 'Patient will collect'}.</p>`;
-      const locked = ['ordered', 'claim'].includes(c.status);
-      h += `<div class="lock ${locked ? '' : 'open'}">${locked ? 'Locked until paid' : 'Payment cleared'}</div><p id="err" role="alert"></p><div class="actions">`;
-      if (c.status === 'claim') h += '<button class="primary" data-go="paid">Approve claim (demo)</button><button data-go="ordered">Decline, ask for card</button>';
-      if (c.status === 'paid') h += '<button class="primary" data-go="packed">Mark as packed</button>';
-      if (c.status === 'packed' && o.fulfil === 'delivery') h += '<button class="primary" data-go="out">Hand to driver</button>';
-      if (c.status === 'out' || (c.status === 'packed' && o.fulfil === 'collect')) h += '<label>Patient PIN<input id="pin" inputmode="numeric" maxlength="4" autocomplete="off"></label><button class="primary" id="hand">Confirm handover</button>';
-      h += '</div>';
+      h += o.packed ? `<div class="lock open">${c.status === 'done' ? 'Handed over.' : c.status === 'out' ? 'On its way to the patient.' : 'Packed. The till will release it once it is paid.'}</div>` : '<div class="lock">Pack this and lock it in the cage. The till can only release it after payment.</div><div class="actions"><button class="primary" id="pack">Packed and sent to till</button></div>';
+      h += `<h3>Order history</h3><ol class="log">${(c.log || []).map(l => `<li><time>${new Date(l.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time> ${esc(l.t)}</li>`).join('')}</ol>`;
     }
     if (c.draft?.notes) h += `<h3>Private notes</h3><p>${esc(c.draft.notes)}</p>`;
     act.innerHTML = h;
-    $$('[data-go]', act).forEach(b => b.onclick = () => {
-      if (b.dataset.go === 'ordered') { delete o.pay; delete o.fulfil; o.declined = true; }
-      if (b.dataset.go === 'paid') clear(c);
-      set(c, b.dataset.go);
-    });
-    if ($('#hand')) $('#hand').onclick = () => $('#pin').value === o.pin ? set(c, 'done') : ($('#err').textContent = 'That PIN does not match.');
+    if ($('#pack')) $('#pack').onclick = () => { o.packed = true; log(c, 'Packed and locked for the till'); set(c, c.status); };
   }
-  const clear = c => { c.order.pin = String(1000 + crypto.getRandomValues(new Uint16Array(1))[0] % 9000); };
+  const log = (c, t) => (c.log ||= []).push({ t, at: Date.now() });
+  function paid(c, how, amount) {
+    const o = c.order;
+    if (amount > 0) { o.paid.push({ how, amount, at: Date.now() }); log(c, how + ' paid ' + rand(amount)); }
+    if (due(o) - o.paid.filter(p => p.how !== 'Medical aid').reduce((n, p) => n + p.amount, 0) > 0.004) return set(c, 'ordered');
+    o.pin = String(1000 + crypto.getRandomValues(new Uint16Array(1))[0] % 9000);
+    set(c, 'paid');
+  }
+
+  /* Till and driver only receive what they need: no symptoms, allergies or notes. */
+  function sendStaff(k) {
+    if (!k.open) return;
+    const all = Object.values(S.cases).filter(c => c.order).sort((a, b) => b.num - a.num);
+    const orders = k.role === 'till'
+      ? all.map(({ id, status, intake, order: o }) => ({ id, status, name: intake.name, ref: o.ref, items: o.items.map(({ name, qty, price }) => ({ name, qty, price, directions: '' })), subtotal: o.subtotal, fulfil: o.fulfil, covered: o.covered, scheme: o.scheme, member: o.member, packed: !!o.packed, paid: o.paid, via: o.via, failed: o.failed, change: o.change }))
+      : all.filter(c => c.status === 'out').map(({ id, status, intake, order: o }) => ({ id, status, ref: o.ref, via: o.via, name: intake.name, phone: intake.phone, address: intake.address }));
+    k.send({ t: 'orders', orders });
+  }
+  function staffAction(k, m) {
+    const c = S.cases[text(m.id, 60)], o = c?.order, till = k.role === 'till';
+    const no = msg => k.send({ t: 'err', id: c?.id, msg });
+    if (!o) return;
+    const is = (a, st) => m.a === a && c.status === st;
+    if (till && is('approve', 'claim')) {
+      const n = Math.round(Number(m.amount) * 100) / 100;
+      if (!(n > 0 && n <= total(o))) return no('Enter an amount from R0.01 to ' + rand(total(o)) + '.');
+      o.covered = n; paid(c, 'Medical aid', n);
+    } else if (till && is('decline', 'claim')) { o.declined = true; delete o.scheme; delete o.member; log(c, 'Medical aid declined'); set(c, 'ordered'); }
+    else if (till && is('cash', 'till')) {
+      const n = Number(m.amount);
+      if (!(n >= due(o))) return no('Cash given is less than ' + rand(due(o)) + '.');
+      o.change = Math.round((n - due(o)) * 100) / 100; paid(c, 'Cash', due(o));
+    } else if (till && is('machine', 'till')) paid(c, 'Card machine', due(o));
+    else if (till && is('release', 'paid') && o.fulfil === 'delivery') { if (!o.packed) return no('The pharmacist has not packed this yet.'); delete o.failed; o.via = m.via === 'courier' ? 'courier' : 'driver'; log(c, o.via === 'courier' ? 'Courier booked and parcel handed over (demo)' : 'Till handed the parcel to our driver'); set(c, 'out'); }
+    else if ((till && is('handover', 'paid') && o.fulfil === 'collect') || (!till && is('handover', 'out'))) {
+      if (!o.packed) return no('The pharmacist has not packed this yet.');
+      if (text(m.pin, 4) !== o.pin) return no('That PIN does not match.');
+      log(c, till ? 'Patient collected in store' : 'Delivered, PIN confirmed'); set(c, 'done');
+    } else if (!till && is('fail', 'out')) { o.failed = text(m.reason, 100) || 'Could not deliver'; log(c, 'Delivery failed: ' + o.failed); set(c, 'paid'); }
+  }
 
   function cleanIntake(x) {
     const k = {};
@@ -215,6 +253,11 @@ function pharmacist() {
   }
   function receive(k, m) {
     if (!m || typeof m !== 'object') return;
+    if (m.t === 'staff') {
+      if (!['till', 'driver'].includes(m.role) || m.key !== S[m.role]) { k.send({ t: 'denied' }); return; }
+      k.role = m.role; staffConns.add(k); sendStaff(k); return;
+    }
+    if (k.role) { if (m.t === 'do') staffAction(k, m); return; }
     if (m.t === 'join' || m.t === 'resume') {
       const id = text(m.id, 60); if (!/^[0-9a-f-]{36}$/.test(id)) return;
       let c = S.cases[id];
@@ -224,13 +267,16 @@ function pharmacist() {
       push(c); queue(); if (!current) { current = id; queue(); show(); }
     }
     const c = S.cases[k.caseId];
+    if (m.t === 'change' && c?.status === 'till') return set(c, 'ordered');
     if (m.t === 'pay' && c?.status === 'ordered') {
-      const aid = m.method === 'aid', scheme = text(m.scheme, 60), member = text(m.member, 30);
-      if (aid && (!scheme || !member)) return;
-      c.order.fulfil = m.fulfil === 'collect' ? 'collect' : 'delivery'; delete c.order.declined;
-      c.order.pay = aid ? { method: 'aid', scheme, member } : { method: 'card' };
-      if (!aid) clear(c);
-      set(c, aid ? 'claim' : 'paid');
+      const o = c.order;
+      if (!o.covered) o.fulfil = m.fulfil === 'collect' ? 'collect' : 'delivery';
+      if (m.how === 'aid' && !o.covered && !o.declined) {
+        const scheme = text(m.scheme, 60), member = text(m.member, 30);
+        if (!scheme || !member) return;
+        Object.assign(o, { scheme, member }); log(c, 'Medical aid claim sent to the till'); set(c, 'claim');
+      } else if (m.how === 'till' && o.fulfil === 'collect') { log(c, 'Patient chose to pay at the till'); set(c, 'till'); }
+      else if (m.how === 'card' || m.how === 'eft') paid(c, m.how === 'card' ? 'Online card' : 'Instant EFT', due(o));
     }
   }
   onCallEnd = () => { callCase = null; if (S.cases[current]) show(); };
@@ -238,7 +284,7 @@ function pharmacist() {
     net('Connecting…'); peer = new Peer('rxdemo-' + S.code);
     const me = peer;
     peer.on('open', () => net('Online', true));
-    peer.on('connection', k => { k.on('data', m => receive(k, m)); k.on('close', () => { if (conns[k.caseId] === k) { delete conns[k.caseId]; if (callCase === k.caseId) endCall(); queue(); } }); });
+    peer.on('connection', k => { k.on('data', m => receive(k, m)); k.on('close', () => { staffConns.delete(k); if (conns[k.caseId] === k) { delete conns[k.caseId]; if (callCase === k.caseId) endCall(); queue(); } }); });
     peer.on('disconnected', () => { net('Reconnecting…'); setTimeout(() => { if (!me.destroyed && me.disconnected) me.reconnect(); }, 2000); });
     peer.on('error', e => {
       if (e.type === 'unavailable-id') { net('Already open in another tab. Retrying…'); me.destroy(); setTimeout(start, 4000); }
@@ -254,7 +300,7 @@ function patient(code) {
   document.body.className = 'phone';
   const KEY = 'pharmacy-demo-patient-' + code;
   let me; try { me = JSON.parse(sessionStorage.getItem(KEY)); } catch { me = null; }
-  let view = null, peer, conn, timer, joined = false;
+  let view = null, peer, conn, timer, joined = false, checkout = null, choice = { fulfil: 'delivery', how: 'card' };
   app.innerHTML = '<div id="top"></div><div id="body"></div>';
   $('#body').before(stage);
   const body = $('#body');
@@ -287,6 +333,7 @@ function patient(code) {
   }
   function draw() {
     const v = view;
+    if (v?.status !== 'ordered') checkout = null;
     if (!v) { body.innerHTML = '<div class="wait"><h1>Connecting to the pharmacy…</h1><p>Keep this page open.</p></div>'; return; }
     const o = v.order, msg = v.message ? `<blockquote><b>From your pharmacist</b><p>${esc(v.message)}</p></blockquote>` : '';
     if (v.status === 'waiting') body.innerHTML = `<div class="wait"><p>You are number</p><strong class="big">${v.ahead + 1}</strong><h1>in the queue</h1><p>The video opens here when the pharmacist is ready. Keep this page open.</p>${mediaNote ? `<p class="warn">${esc(mediaNote)}</p>` : ''}</div>`;
@@ -294,29 +341,68 @@ function patient(code) {
     else if (v.status === 'advice') body.innerHTML = `<h1>No medicine needed</h1>${msg}`;
     else if (v.status === 'referred') body.innerHTML = `<h1>Please see a doctor</h1>${msg}`;
     else if (v.status === 'ordered') pay(o, msg);
-    else {
-      const steps = o.fulfil === 'delivery' ? ['paid', 'packed', 'out', 'done'] : ['paid', 'packed', 'done'];
-      const names = { paid: 'Payment cleared', packed: o.fulfil === 'delivery' ? 'Packed' : 'Ready to collect', out: 'On its way', done: o.fulfil === 'delivery' ? 'Delivered' : 'Collected' };
-      const at = steps.indexOf(v.status);
-      body.innerHTML = `<h1>${v.status === 'claim' ? 'Checking with your medical aid' : names[v.status]}</h1>
-        <ol class="track">${steps.map((s, i) => `<li class="${i <= at ? 'did' : ''}">${names[s]}</li>`).join('')}</ol>
-        ${o.pin && v.status !== 'done' ? `<div class="pin"><p>Give this PIN when you get your medicine</p><strong>${esc(o.pin)}</strong></div>` : ''}${msg}${lines(o)}${totals(o, o.fulfil)}`;
+    else if (v.status === 'till') {
+      body.innerHTML = `<h1>Pay at the till</h1><p>Show this number to the cashier.</p><div class="pin"><p>Order number</p><strong>${esc(o.ref)}</strong></div>${lines(o)}${totals(o)}<button id="change">Pay another way</button>`;
+      $('#change').onclick = () => conn?.open && conn.send({ t: 'change' });
+    } else {
+      const fast = o.fulfil === 'delivery', cleared = ['paid', 'out', 'done'].includes(v.status);
+      const steps = [['Paid', cleared], ['Packed', o.packed], ...(fast ? [['On its way', ['out', 'done'].includes(v.status)]] : []), [fast ? 'Delivered' : 'Collected', v.status === 'done']];
+      const head = v.status === 'claim' ? 'Checking with your medical aid' : v.status === 'done' ? (fast ? 'Delivered' : 'Collected') : v.status === 'out' ? 'On its way' : o.failed ? 'We could not deliver' : !o.packed ? 'Being packed' : fast ? 'Waiting for the driver' : 'Ready to collect';
+      body.innerHTML = `<h1>${head}</h1>${o.failed && v.status === 'paid' ? `<p class="warn">Driver's note: ${esc(o.failed)}. The pharmacy will try again.</p>` : ''}
+        <ol class="track">${steps.map(([n, did]) => `<li class="${did ? 'did' : ''}">${n}</li>`).join('')}</ol>
+        ${v.status === 'out' ? `<p>${o.via === 'courier' ? 'A courier has your parcel.' : 'Our driver has your parcel.'}</p>` : ''}
+        ${o.pin && v.status !== 'done' ? `<div class="pin"><p>Give this PIN when you get your medicine</p><strong>${esc(o.pin)}</strong></div>` : ''}${msg}<h3>${cleared ? 'Receipt ' : 'Order '}${esc(o.ref)}</h3>${lines(o)}${totals(o)}
+        ${o.paid.map(p => `<p class="hint">${esc(p.how)}: ${rand(p.amount)}</p>`).join('')}`;
     }
   }
   function pay(o, msg) {
-    body.innerHTML = `<h1>Your medicine</h1>${o.declined ? '<p class="warn">Your medical aid did not approve this. Please pay by card.</p>' : ''}${msg}${lines(o)}<form>
-      <fieldset class="pick"><legend>How do you want it?</legend><label><input type="radio" name="fulfil" value="delivery" checked> Deliver to me</label><label><input type="radio" name="fulfil" value="collect"> I will collect</label></fieldset>
-      <fieldset class="pick"><legend>How are you paying?</legend><label><input type="radio" name="method" value="card" checked> Card</label><label><input type="radio" name="method" value="aid"> Medical aid</label></fieldset>
+    if (checkout) return pageCheckout(o);
+    const part = !!o.covered;
+    if (part) choice.fulfil = o.fulfil;
+    if (choice.how === 'aid' && (part || o.declined)) choice.how = 'card';
+    const pick = (n, v, l, sub = '') => `<label><input type="radio" name="${n}" value="${v}" ${choice[n] === v ? 'checked' : ''}> <span>${l}${sub ? `<small>${sub}</small>` : ''}</span></label>`;
+    body.innerHTML = `<h1>${part ? 'Pay the difference' : 'Your medicine'}</h1>${o.declined ? '<p class="warn">Your medical aid did not approve this. Please pay another way.</p>' : ''}${msg}${lines(o)}<form>
+      ${part ? '' : `<fieldset class="pick"><legend>How do you want it?</legend>${pick('fulfil', 'delivery', 'Deliver to me')}${pick('fulfil', 'collect', 'I will collect')}</fieldset>`}
+      <fieldset class="pick"><legend>How are you paying?</legend>${pick('how', 'card', 'Card')}${pick('how', 'eft', 'Instant EFT')}${part || o.declined ? '' : pick('how', 'aid', 'Medical aid', 'You only pay what your scheme does not cover')}<div id="attill">${pick('how', 'till', 'At the till', 'Cash or card when you collect')}</div></fieldset>
       <div id="aid" hidden><label>Scheme<input name="scheme" maxlength="60"></label><label>Member number<input name="member" maxlength="30" placeholder="Use a made-up number"></label></div>
       <div id="tot"></div><button class="primary"></button></form>`;
     const f = $('form', body), el = f.elements;
-    const upd = () => { const aid = el.method.value === 'aid'; $('#aid').hidden = !aid; el.scheme.required = el.member.required = aid; $('#tot').innerHTML = totals(o, el.fulfil.value); $('button', f).textContent = aid ? 'Send to medical aid (demo)' : 'Pay now (demo)'; };
+    const upd = () => {
+      if (!part) choice.fulfil = el.fulfil.value;
+      const canTill = choice.fulfil === 'collect'; $('#attill').hidden = !canTill;
+      if (!canTill && el.how.value === 'till') el.how.value = 'card';
+      choice.how = el.how.value;
+      const aid = choice.how === 'aid'; $('#aid').hidden = !aid; el.scheme.required = el.member.required = aid;
+      const now = { ...o, fulfil: choice.fulfil }; $('#tot').innerHTML = totals(now);
+      $('button.primary', f).textContent = aid ? 'Send to medical aid (demo)' : choice.how === 'till' ? 'Pay at the till' : 'Continue to payment';
+    };
     f.onchange = upd; upd();
     f.onsubmit = e => {
       e.preventDefault();
-      if (!conn?.open) { $('button', f).textContent = 'Reconnecting, try again in a moment'; return; }
-      $('button', f).disabled = true;
-      conn.send({ t: 'pay', method: el.method.value, fulfil: el.fulfil.value, scheme: el.scheme.value, member: el.member.value });
+      if (['card', 'eft'].includes(choice.how)) { checkout = { state: '' }; draw(); return; }
+      if (!conn?.open) { $('button.primary', f).textContent = 'Reconnecting, try again in a moment'; return; }
+      $('button.primary', f).disabled = true;
+      conn.send({ t: 'pay', how: choice.how, fulfil: choice.fulfil, scheme: el.scheme.value, member: el.member.value });
+    };
+  }
+  function pageCheckout(o) {
+    const amount = rand(due({ ...o, fulfil: choice.fulfil })), card = choice.how === 'card', busy = checkout.state === 'busy';
+    body.innerHTML = `<div class="checkout"><p class="test">Test payment. No money moves.</p><p>${esc(PHARMACY.name)}, order ${esc(o.ref)}</p><strong class="amount">${amount}</strong>
+      ${checkout.state === 'declined' ? '<p class="warn" role="alert">Payment declined by the test bank. Choose the approved option and try again.</p>' : ''}
+      <form>${card ? '<label>Card number<input value="4242 4242 4242 4242" readonly></label><div class="row"><label class="grow">Expiry<input value="12 / 30" readonly></label><label class="grow">CVV<input value="123" readonly></label></div>' : '<label>Bank<input value="Test Bank" readonly></label><label>Account<input value="Everyday account (sample)" readonly></label>'}
+      <fieldset class="pick"><legend>What should the test bank do?</legend><label><input type="radio" name="res" value="ok" checked> Approve</label><label><input type="radio" name="res" value="no"> Decline</label></fieldset>
+      <button class="primary" ${busy ? 'disabled' : ''}>${busy ? 'Contacting your bank…' : 'Pay ' + amount}</button></form><button id="back" ${busy ? 'disabled' : ''}>Back</button></div>`;
+    $('#back').onclick = () => { checkout = null; draw(); };
+    $('form', body).onsubmit = e => {
+      e.preventDefault();
+      const ok = e.target.elements.res.value === 'ok', mine = checkout; mine.state = 'busy'; draw();
+      setTimeout(() => {
+        if (checkout !== mine) return;
+        if (!ok) mine.state = 'declined';
+        else if (conn?.open) return conn.send({ t: 'pay', how: choice.how, fulfil: choice.fulfil });
+        else mine.state = '';
+        draw();
+      }, 1200);
     };
   }
   function retry() { clearTimeout(timer); timer = setTimeout(connect, 3000); }
@@ -337,15 +423,98 @@ function patient(code) {
     k.on('open', () => { clearTimeout(timer); net('Connected', true); k.send(joined ? { t: 'resume', id: me.id } : { t: 'join', id: me.id, intake: me.intake }); });
     k.on('data', m => {
       if (conn !== k) return;
-      if (m.t === 'view') { joined = true; const same = JSON.stringify(m.v) === JSON.stringify(view); view = m.v; if (!same) draw(); }
+      if (m.t === 'view') { if (!joined && checkout?.state === 'busy') checkout.state = ''; joined = true; const same = JSON.stringify(m.v) === JSON.stringify(view); view = m.v; if (!same) draw(); }
       if (m.t === 'gone') { sessionStorage.removeItem(KEY); me = view = null; joined = false; form(); }
     });
-    k.on('close', () => { if (conn === k) { net('Reconnecting…'); retry(); } });
+    k.on('close', () => { if (conn === k) { if (checkout?.state === 'busy') { checkout.state = ''; draw(); } net('Reconnecting…'); retry(); } });
   }
   if (me) { draw(); connect(); } else form();
 }
 
+/* ---------- till and driver ---------- */
+function staff(role, code, key) {
+  document.body.className = 'staffer ' + role;
+  $('#brand').textContent = PHARMACY.name + (role === 'till' ? ', till' : ', driver');
+  document.title = role === 'till' ? 'Till' : 'Driver';
+  let orders = null, errs = {}, peer, conn, timer, denied = false;
+  const slip = document.createElement('section'); slip.id = 'slip'; document.body.append(slip);
+  const send = (id, a, more = {}) => { if (!conn?.open) { errs[id] = 'Not connected. Try again in a moment.'; return draw(); } delete errs[id]; conn.send({ t: 'do', id, a, ...more }); };
+  const val = id => document.getElementById(id)?.value.trim() || '';
+
+  function draw() {
+    if (denied) { app.innerHTML = '<div class="empty"><h2>This link is not valid</h2><p>Ask the pharmacist for a new one.</p></div>'; return; }
+    if (!orders) { app.innerHTML = '<div class="empty"><h2>Connecting to the pharmacy…</h2><p>The pharmacist screen must be open.</p></div>'; return; }
+    // Redrawing must not wipe what the cashier is typing.
+    const typed = Object.fromEntries($$('input[id], select[id]', app).map(x => [x.id, x.value])), focus = document.activeElement?.id;
+    app.innerHTML = role === 'till' ? till() : driver();
+    for (const [id, v] of Object.entries(typed)) { const x = document.getElementById(id); if (x) x.value = v; }
+    if (focus) document.getElementById(focus)?.focus();
+    $$('[data-a]', app).forEach(b => b.onclick = () => {
+      const id = b.dataset.id, a = b.dataset.a;
+      if (a === 'slip') return print(orders.find(o => o.id === id));
+      send(id, a, { amount: val('amt-' + id), pin: val('pin-' + id), reason: val('why-' + id), via: b.dataset.via });
+    });
+  }
+  const btn = (o, a, t, main) => `<button data-a="${a}" data-id="${esc(o.id)}" class="${main ? 'primary' : ''}">${t}</button>`;
+  const inp = (o, k, label, extra = '') => `<label>${label}<input id="${k}-${esc(o.id)}" autocomplete="off" ${extra}></label>`;
+  const pin = o => inp(o, 'pin', 'Patient PIN', 'inputmode="numeric" maxlength="4"');
+
+  function till() {
+    const sums = {}; orders.forEach(o => o.paid.forEach(p => sums[p.how] = (sums[p.how] || 0) + p.amount));
+    const now = o => ['claim', 'till'].includes(o.status) || (o.status === 'paid' && o.packed);
+    const groups = [['Needs you now', orders.filter(now)], ['Waiting on someone else', orders.filter(o => !now(o) && o.status !== 'done')], ['Complete', orders.filter(o => o.status === 'done')]];
+    return `<div class="takings">${Object.entries(sums).map(([k, v]) => `<div><small>${esc(k)}</small><b>${rand(v)}</b></div>`).join('') || '<p class="hint">No takings yet.</p>'}</div>` +
+      (orders.length ? groups.filter(g => g[1].length).map(([t, list]) => `<h2>${t}</h2><div class="tickets">${list.map(ticket).join('')}</div>`).join('') : '<div class="empty"><h2>No orders yet</h2><p>Orders appear here when the pharmacist sends medicine to a patient.</p></div>');
+  }
+  function ticket(o) {
+    const locked = !['paid', 'out', 'done'].includes(o.status);
+    let act = '';
+    if (o.status === 'ordered') act = '<p class="hint">Waiting for the patient to pay on their phone.</p>';
+    if (o.status === 'claim') act = `<p>${esc(o.scheme)}, member ${esc(o.member)}</p><div class="actions">${inp(o, 'amt', 'Medical aid pays (R)', `type="number" min="0" step="0.01" value="${total(o)}"`)}${btn(o, 'approve', 'Approve claim (demo)', 1)}${btn(o, 'decline', 'Decline')}</div>`;
+    if (o.status === 'till') act = `<div class="actions">${inp(o, 'amt', 'Cash given (R)', 'type="number" min="0" step="0.01"')}${btn(o, 'cash', 'Take cash', 1)}${btn(o, 'machine', 'Card machine approved')}</div>`;
+    if (o.status === 'paid') act = !o.packed ? '<p class="hint">Paid. Waiting for the pharmacist to pack.</p>' : o.fulfil === 'delivery' ? `<div class="actions">${btn(o, 'release', 'Hand to our driver', 1)}<button data-a="release" data-via="courier" data-id="${esc(o.id)}">Book a courier (demo)</button></div>` : `<div class="actions">${pin(o)}${btn(o, 'handover', 'Hand to patient', 1)}</div>`;
+    if (o.status === 'out') act = `<p class="hint">${o.via === 'courier' ? 'With the courier.' : 'With our driver.'}</p>`;
+    return `<article class="ticket"><div class="head"><h3>${esc(o.ref)} ${esc(o.name)}</h3><i class="tag ${o.status}">${LABEL[o.status]}</i></div>
+      <div class="lock ${locked ? '' : 'open'}">${locked ? 'Keep locked' : 'Payment cleared'}${o.packed ? ', packed' : ', not packed yet'}</div>${lines(o)}${totals(o)}
+      ${o.change ? `<p class="change">Change given: <b>${rand(o.change)}</b></p>` : ''}${o.failed && o.status === 'paid' ? `<p class="warn">Delivery failed: ${esc(o.failed)}</p>` : ''}
+      ${act}<p class="err" role="alert">${esc(errs[o.id] || '')}</p>${locked ? '' : btn(o, 'slip', 'Print slip')}</article>`;
+  }
+  function driver() {
+    if (!orders.length) return '<div class="empty"><h2>No deliveries</h2><p>Parcels appear here when the till hands them over.</p></div>';
+    return `<h1>${orders.length} to deliver</h1>` + orders.map(o => `<article class="ticket"><h3>${esc(o.ref)} ${esc(o.name)}</h3>${o.via === 'courier' ? '<p class="hint">Courier job (demo)</p>' : ''}<p class="addr">${esc(o.address)}</p>
+      <div class="actions"><a class="btn" target="_blank" rel="noopener noreferrer" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(o.address)}">Open map</a><a class="btn" href="tel:${esc(o.phone.replace(/[^0-9+]/g, ''))}">Call</a></div>
+      <div class="actions">${pin(o)}${btn(o, 'handover', 'Delivered', 1)}</div><p class="err" role="alert">${esc(errs[o.id] || '')}</p>
+      <details><summary>Could not deliver</summary><label>Reason<select id="why-${esc(o.id)}"><option>Nobody home</option><option>Wrong address</option><option>Patient refused it</option><option>Unsafe to deliver</option></select></label>${btn(o, 'fail', 'Return to pharmacy')}</details></article>`).join('');
+  }
+  function print(o) {
+    slip.innerHTML = `<h2>${esc(PHARMACY.name)}</h2><p>DEMO SLIP, NOT A TAX INVOICE</p><p>${esc(o.ref)}<br>${esc(o.name)}<br>${new Date().toLocaleString()}</p>${lines(o)}${totals(o)}${o.paid.map(p => row(esc(p.how), rand(p.amount))).join('')}${o.change ? row('Change', rand(o.change)) : ''}`;
+    window.print();
+  }
+  function retry() { clearTimeout(timer); if (!denied) timer = setTimeout(connect, 3000); }
+  function connect() {
+    clearTimeout(timer);
+    if (!peer || peer.destroyed) {
+      net('Connecting…'); peer = new Peer(); peer.on('open', connect);
+      peer.on('error', e => { net(e.type === 'peer-unavailable' ? 'Pharmacist screen is closed. Retrying…' : 'Connection problem. Retrying…'); retry(); });
+      return;
+    }
+    if (peer.disconnected) { peer.reconnect(); return retry(); }
+    if (!peer.open || conn?.open) return;
+    const k = conn = peer.connect('rxdemo-' + code, { reliable: true });
+    timer = setTimeout(() => { if (!k.open) { k.close(); connect(); } }, 12000);
+    k.on('open', () => { clearTimeout(timer); net('Connected', true); k.send({ t: 'staff', role, key }); });
+    k.on('data', m => {
+      if (conn !== k) return;
+      if (m.t === 'orders') { const same = JSON.stringify(m.orders) === JSON.stringify(orders); orders = m.orders; if (!same) { errs = {}; draw(); } }
+      if (m.t === 'err') { errs[m.id] = m.msg; draw(); }
+      if (m.t === 'denied') { denied = true; net('Not allowed'); draw(); peer.destroy(); }
+    });
+    k.on('close', () => { if (conn === k && !denied) { net('Reconnecting…'); retry(); } });
+  }
+  draw(); connect();
+}
+
 /* ---------- start ---------- */
 addEventListener('hashchange', () => location.reload());
-const code = location.hash.match(/^#p=([a-z0-9]{8})$/)?.[1];
-if (code) patient(code); else pharmacist();
+const [, who, code, key] = location.hash.match(/^#([ptd])=([a-z0-9]{8})(?:-([a-z0-9]{8}))?$/) || [];
+if (who === 'p') patient(code); else if (who) staff(who === 't' ? 'till' : 'driver', code, key); else pharmacist();
