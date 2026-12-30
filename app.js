@@ -89,10 +89,19 @@ function pharmacist() {
   app.innerHTML = `<aside><h1>Patients</h1><div id="queue"></div>
     <details id="invite" open><summary>Patient link</summary><div id="qr"></div><input id="link" readonly aria-label="Patient link" value="${esc(link)}"><button id="copy">Copy link</button>
     ${local ? '<p class="hint">This link only works on this computer. Put the demo online to use a phone.</p>' : ''}</details>
+    <label class="tick permit"><input type="checkbox" id="permit"> <span>I hold a PCDT permit<small>Demo switch. Unlocks listed Schedule 3 to 5 medicines.</small></span></label>
     <button id="reset" class="quiet">Clear demo</button></aside><div id="work"><div id="info"></div><div id="act"></div></div>`;
   $('#work').insertBefore(stage, $('#act'));
   if (!local) { const q = qrcode(0, 'M'); q.addData(link); q.make(); $('#qr').innerHTML = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); }
   $('#copy').onclick = async e => { try { await navigator.clipboard.writeText(link); e.target.textContent = 'Copied'; } catch { $('#link').select(); } };
+  const allowed = m => m.s <= MAX_SCHEDULE || (!!S.permit && m.s <= PERMIT_MAX && !!m.treats);
+  $('#permit').checked = !!S.permit;
+  $('#permit').onchange = e => {
+    S.permit = e.target.checked;
+    // Without a permit, drop anything it had unlocked from consults still in progress.
+    for (const c of Object.values(S.cases)) for (const m of MEDICINES) if (c.draft && !allowed(m)) delete c.draft.items[m.id];
+    save(); show();
+  };
   $('#reset').onclick = () => { if (confirm('Clear all demo patients and make a new link?')) { localStorage.removeItem(KEY); location.reload(); } };
 
   function push(c) {
@@ -112,8 +121,8 @@ function pharmacist() {
   }
   function warnings(m, k) {
     const a = k.allergies.toLowerCase();
-    const w = m.allergy.filter(x => a.includes(x)).map(x => 'allergy listed: ' + x).concat(m.caution.filter(x => k.conditions.includes(x)).map(x => CONDITIONS[x].toLowerCase()));
-    if (Number(k.age) < 12) w.push('child under 12');
+    const w = m.allergy.filter(x => a.includes(x)).map(x => 'Allergy: ' + x).concat(m.caution.filter(x => k.conditions.includes(x)).map(x => 'Condition: ' + CONDITIONS[x].toLowerCase()));
+    if (Number(k.age) < 12) w.push('Age: child under 12');
     return w;
   }
   function show() {
@@ -136,29 +145,36 @@ function pharmacist() {
   function consult(c, act) {
     c.draft ||= { notes: '', message: '', items: {} };
     const d = c.draft;
-    act.innerHTML = `<h3>Medicine</h3><p class="hint">Sample list. You can supply up to Schedule ${MAX_SCHEDULE}.</p><div class="meds">${MEDICINES.map(m => {
-      const locked = m.s > MAX_SCHEDULE, it = d.items[m.id], w = warnings(m, c.intake);
-      return `<div class="med ${locked ? 'locked' : ''} ${it ? 'picked' : ''}"><label><input type="checkbox" data-m="${m.id}" ${it ? 'checked' : ''} ${locked ? 'disabled' : ''}><span>${esc(m.name)}<small>Schedule ${m.s}${locked ? ', needs a prescription' : ', ' + rand(m.price)}</small></span></label>
-      ${it && w.length ? `<p class="warn">Check: ${esc(w.join('; '))}<label><input type="checkbox" data-ok="${m.id}" ${it.ok ? 'checked' : ''}> I have checked this with the patient</label></p>` : ''}
-      ${it ? `<div class="row"><label>Qty<input type="number" min="1" max="5" value="${it.qty}" data-q="${m.id}"></label><label class="grow">Directions<input value="${esc(it.directions)}" maxlength="200" data-d="${m.id}"></label></div>` : ''}</div>`; }).join('')}</div>
+    act.innerHTML = `<h3>Medicine</h3><p class="hint">Sample list. ${S.permit ? `Permit on: up to Schedule ${PERMIT_MAX}, for listed conditions only.` : `You can supply up to Schedule ${MAX_SCHEDULE}.`}</p><input id="find" type="search" placeholder="Search medicine" aria-label="Search medicine"><div class="meds">${[...MEDICINES].sort((a, b) => !!d.items[b.id] - !!d.items[a.id]).map(m => {
+      const locked = !allowed(m), reason = m.s > MAX_SCHEDULE, it = d.items[m.id], w = warnings(m, c.intake);
+      return `<div data-name="${esc(m.name.toLowerCase())}" class="med ${locked ? 'locked' : ''} ${it ? 'picked' : ''}"><label><input type="checkbox" data-m="${m.id}" ${it ? 'checked' : ''} ${locked ? 'disabled' : ''}><span>${esc(m.name)}<small>Schedule ${m.s}${locked ? (m.treats ? ', needs a permit or prescription' : ', doctor only') : ', ' + rand(m.price)}</small></span></label>
+      ${it && w.length ? `<div class="warn"><b>Check before you supply this</b>${w.map(x => `<div>${esc(x)}</div>`).join('')}<label><input type="checkbox" data-ok="${m.id}" ${it.ok ? 'checked' : ''}> I have checked this with the patient</label></div>` : ''}
+      ${it ? `${reason ? `<label class="why">Condition being treated<select data-w="${m.id}"><option value="">Choose</option>${m.treats.map(x => `<option ${it.reason === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></label>` : ''}<div class="row"><label>Qty<input type="number" min="1" max="5" value="${it.qty}" data-q="${m.id}"></label><label class="grow">Directions<input value="${esc(it.directions)}" maxlength="200" data-d="${m.id}"></label></div>` : ''}</div>`; }).join('')}</div><p class="hint" id="none" hidden>No medicine matches that search.</p>
       <label>Private consult notes<textarea id="notes" rows="2">${esc(d.notes)}</textarea></label>
       <label>Message to patient<textarea id="msg" rows="2" placeholder="Advice, or who to see and why">${esc(d.message)}</textarea></label>
       <p id="err" role="alert"></p><div class="actions"><button class="primary" id="send">Send medicine to patient</button><button id="adv">Advice only</button><button id="ref">Refer to doctor</button></div>`;
     $$('[data-m]', act).forEach(x => x.onchange = () => { x.checked ? d.items[x.dataset.m] = { qty: 1, directions: 'Use as explained on the call and in the leaflet', ok: false } : delete d.items[x.dataset.m]; save(); consult(c, act); $(`[data-m="${x.dataset.m}"]`, act).focus(); });
     $$('[data-ok]', act).forEach(x => x.onchange = () => { d.items[x.dataset.ok].ok = x.checked; save(); });
+    $$('[data-w]', act).forEach(x => x.onchange = () => { d.items[x.dataset.w].reason = x.value; save(); });
     $$('[data-q]', act).forEach(x => x.onchange = () => { x.value = d.items[x.dataset.q].qty = Math.min(5, Math.max(1, parseInt(x.value) || 1)); save(); });
     $$('[data-d]', act).forEach(x => x.oninput = () => { d.items[x.dataset.d].directions = x.value; save(); });
+    $('#find').oninput = e => {
+      const q = e.target.value.trim().toLowerCase(); let n = 0;
+      $$('.med', act).forEach(x => { x.hidden = !x.classList.contains('picked') && !x.dataset.name.includes(q); n += !x.hidden; });
+      $('#none').hidden = n > 0;
+    };
     $('#notes').oninput = e => { d.notes = e.target.value; save(); };
     $('#msg').oninput = e => { d.message = e.target.value; save(); };
     const fail = t => { $('#err').textContent = t; };
     const finish = status => { c.message = text(d.message, 1000); set(c, status); };
     $('#send').onclick = () => {
       if (c.status !== 'in_call') return fail('Speak to the patient on video first.');
-      const picked = MEDICINES.filter(m => m.s <= MAX_SCHEDULE && d.items[m.id]);
+      const picked = MEDICINES.filter(m => allowed(m) && d.items[m.id]);
       if (!picked.length) return fail('Choose at least one medicine.');
       if (picked.some(m => warnings(m, c.intake).length && !d.items[m.id].ok)) return fail('Tick the safety check on each flagged medicine.');
       if (picked.some(m => !d.items[m.id].directions.trim())) return fail('Add directions for each medicine.');
-      const items = picked.map(m => ({ name: m.name, price: m.price, qty: d.items[m.id].qty, directions: text(d.items[m.id].directions, 200) }));
+      if (picked.some(m => m.s > MAX_SCHEDULE && !m.treats.includes(d.items[m.id].reason))) return fail('Choose the condition for each Schedule 3 to 5 medicine.');
+      const items = picked.map(m => ({ ...(m.s > MAX_SCHEDULE && { s: m.s, reason: d.items[m.id].reason }), name: m.name, price: m.price, qty: d.items[m.id].qty, directions: text(d.items[m.id].directions, 200) }));
       c.order = { items, subtotal: items.reduce((n, i) => n + i.qty * i.price, 0) };
       finish('ordered');
     };
@@ -170,6 +186,7 @@ function pharmacist() {
     let h = c.message ? `<h3>Message sent</h3><p>${esc(c.message)}</p>` : '';
     if (o) {
       h += `<h3>Order</h3>${lines(o)}${p ? totals(o, o.fulfil) : `<p class="sum total"><span>Medicine</span><span>${rand(o.subtotal)}</span></p>`}`;
+      h += o.items.filter(i => i.reason).map(i => `<p class="hint">Supplied under permit: ${esc(i.name)}, Schedule ${i.s}, for ${esc(i.reason.toLowerCase())}.</p>`).join('');
       if (p) h += `<p>${p.method === 'aid' ? `Medical aid: ${esc(p.scheme)}, member ${esc(p.member)}` : 'Paid by card (demo)'}. ${o.fulfil === 'delivery' ? 'Deliver to ' + esc(c.intake.address) : 'Patient will collect'}.</p>`;
       const locked = ['ordered', 'claim'].includes(c.status);
       h += `<div class="lock ${locked ? '' : 'open'}">${locked ? 'Locked until paid' : 'Payment cleared'}</div><p id="err" role="alert"></p><div class="actions">`;

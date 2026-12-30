@@ -14,10 +14,15 @@ const MEDICINES = [
   { id: 'ant', name: 'Antacid liquid, 200 ml', s: 0, price: 52, allergy: [], caution: ['kidney'] },
   { id: 'clo', name: 'Clotrimazole cream, 20 g', s: 2, price: 45, allergy: ['clotrimazole'], caution: ['pregnant'] },
   { id: 'hyd', name: 'Hydrocortisone 1% cream, 15 g', s: 2, price: 58, allergy: ['hydrocortisone'], caution: ['pregnant'] },
-  { id: 'amox', name: 'Amoxicillin 500 mg capsules', s: 4, price: 0, allergy: [], caution: [] },
-  { id: 'aml', name: 'Amlodipine 5 mg tablets', s: 3, price: 0, allergy: [], caution: [] },
+  // Above Schedule 2: "treats" lists the conditions a permit holder may supply it for. No "treats" means doctor only.
+  // SAMPLES. Replace with the current official PCDT list before any real use.
+  { id: 'amox', name: 'Amoxicillin 500 mg, 15 capsules', s: 4, price: 65, allergy: ['penicillin', 'amoxicillin'], caution: ['kidney'], treats: ['Bacterial throat infection', 'Ear infection'] },
+  { id: 'chlor', name: 'Chloramphenicol eye ointment', s: 4, price: 48, allergy: ['chloramphenicol'], caution: ['pregnant'], treats: ['Bacterial eye infection'] },
+  { id: 'aml', name: 'Amlodipine 5 mg, 30 tablets', s: 3, price: 70, allergy: ['amlodipine'], caution: ['pregnant', 'liver'], treats: ['High blood pressure'] },
+  { id: 'methyl', name: 'Methylphenidate 10 mg tablets', s: 6, price: 0, allergy: [], caution: [] },
 ];
-const MAX_SCHEDULE = 2;
+const MAX_SCHEDULE = 2; // any registered pharmacist
+const PERMIT_MAX = 5;   // with the Health Department permit (PCDT)
 
 const CONDITIONS = { pregnant: 'Pregnant or breastfeeding', asthma: 'Asthma', bp: 'High blood pressure or heart disease', ulcer: 'Stomach ulcer', kidney: 'Kidney disease', liver: 'Liver disease' };
 const RED_FLAGS = ['Chest pain', 'Struggling to breathe', 'Swelling of the face, lips or tongue', 'Sudden weakness, confusion or slurred speech', 'Heavy bleeding, fainting or a seizure'];

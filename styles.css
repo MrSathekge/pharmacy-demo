@@ -7,7 +7,7 @@ footer{padding:12px 20px;font-size:13px;color:var(--soft);text-align:center}
 main{flex:1;width:100%}h1{font-size:24px;line-height:1.25;margin:0 0 12px}h2{font-size:22px;margin:0}h3{font-size:16px;margin:24px 0 8px}p{margin:0 0 12px;overflow-wrap:anywhere}
 small,.hint{color:var(--soft);font-size:14px}small{display:block}
 label{display:block;font-weight:600;margin:0 0 14px}label small,.tick,.pick label,.med label{font-weight:400}
-input:not([type=checkbox],[type=radio]),textarea{display:block;width:100%;margin-top:4px;padding:10px 12px;font:inherit;font-weight:400;color:inherit;background:#fff;border:1px solid #9fb0ab;border-radius:8px}
+input:not([type=checkbox],[type=radio]),textarea,select{display:block;width:100%;margin-top:4px;padding:10px 12px;font:inherit;font-weight:400;color:inherit;background:#fff;border:1px solid #9fb0ab;border-radius:8px}
 input[type=checkbox],input[type=radio]{width:20px;height:20px;accent-color:var(--brand);flex:none;margin:2px 0 0}
 fieldset{border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:0 0 18px;background:var(--card)}legend{font-weight:600;padding:0 4px}
 .tick,.pick label{display:flex;gap:10px;margin:0;padding:7px 0}form>.tick{margin-bottom:14px}
@@ -42,3 +42,12 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:4px 18px;margin:0 0 20px}dt{c
 .lock{padding:10px 14px;border-radius:8px;font-weight:600;background:var(--amber-bg);color:var(--amber)}.lock.open{background:var(--tint);color:var(--brand)}
 .empty{text-align:center;padding:80px 20px;color:var(--soft)}
 @media(max-width:760px){.desk main{display:flex;flex-direction:column}aside{border-right:0;border-bottom:1px solid var(--line)}#work{padding:18px}}
+#find{margin:0 0 10px}.warn label{color:var(--ink)}
+/* keep the patient in view while choosing medicine */
+.desk .stage{position:sticky;top:8px;z-index:2;aspect-ratio:auto;height:38vh;min-height:220px;max-height:none;box-shadow:0 6px 18px #14302b33}
+.desk #local{width:auto;height:30%}
+@media(max-width:1100px){.meds{grid-template-columns:repeat(auto-fill,minmax(210px,1fr))}.med{padding:8px 10px;font-size:15px}}
+.permit{border-top:1px solid var(--line);padding:14px 0;margin-bottom:8px}.why{margin:10px 0 0}
+.med>.why{display:block;margin:10px 0 0}
+/* scroll focused items to below the pinned video, not behind it */
+html:has(.desk .stage:not([hidden])){scroll-padding-top:calc(max(38vh, 220px) + 24px)}
