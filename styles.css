@@ -65,3 +65,5 @@ html:has(.desk .stage:not([hidden])){scroll-padding-top:calc(max(38vh, 220px) + 
 #slip{display:none}
 @media print{body>*:not(#slip){display:none!important}#slip{display:block;width:72mm;color:#000}#slip small{color:#000}}
 .shop{margin:16px 0}.shop small{display:block;color:var(--soft)}#brand{overflow-wrap:anywhere}
+.sig{display:block;width:100%;max-width:440px;aspect-ratio:1000/360;background:#fff;border:1px solid var(--line);border-radius:8px}.sig path{fill:none;stroke:#111;stroke-width:7;stroke-linecap:round;stroke-linejoin:round}.sig.pad{border:2px dashed var(--soft);touch-action:none;cursor:crosshair}
+.handover{border-top:1px solid var(--line);margin-top:14px;padding-top:12px}.handover h4{margin:0 0 10px}.siglabel{display:flex;justify-content:space-between;align-items:center;font-weight:600;margin:6px 0}

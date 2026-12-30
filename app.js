@@ -11,6 +11,20 @@ setShop();
 const net = (t, ok) => { $('#net').textContent = t; $('#net').className = ok ? 'ok' : ''; };
 const text = (v, n = 300) => String(v ?? '').trim().slice(0, n);
 
+/* ---------- signature ---------- */
+// Strokes are lists of [x, y] points on a 1000 by 360 pad. Only whole numbers are kept, so a signature can never carry markup.
+const sigPath = strokes => strokes.map(p => 'M' + (p.length > 1 ? p : [p[0], p[0]]).map(([x, y]) => x + ' ' + y).join('L')).join('');
+const sigSvg = (strokes, extra = '') => `<svg viewBox="0 0 1000 360" ${extra}><path d="${sigPath(strokes)}"/></svg>`;
+function cleanSig(x) {
+  if (!Array.isArray(x)) return null;
+  let left = 1500;
+  const clamp = (n, max) => Math.min(max, Math.max(0, Math.round(Number(n)) || 0));
+  const out = x.slice(0, 60).map(p => Array.isArray(p) ? p.slice(0, Math.max(0, left)).map(q => (left--, [clamp(q?.[0], 1000), clamp(q?.[1], 360)])) : []).filter(p => p.length);
+  const all = out.flat(), span = i => Math.max(...all.map(p => p[i])) - Math.min(...all.map(p => p[i]));
+  // A stray tap or dot is not a signature.
+  return all.length >= 5 && span(0) + span(1) >= 120 ? out : null;
+}
+
 /* ---------- camera ---------- */
 let media = null, mediaNote = '';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -232,6 +246,7 @@ function pharmacist() {
       h += `<h3>Order ${o.ref}</h3>${lines(o)}${totals(o)}`;
       h += o.items.filter(i => i.reason).map(i => `<p class="hint">Supplied under permit: ${esc(i.name)}, Schedule ${i.s}, for ${esc(i.reason.toLowerCase())}.</p>`).join('');
       h += o.packed ? `<div class="lock open">${c.status === 'done' ? 'Handed over.' : c.status === 'out' ? 'On its way to the patient.' : 'Packed. The till will release it once it is paid.'}</div>` : '<div class="lock">Pack this and lock it in the cage. The till can only release it after payment.</div><div class="actions"><button class="primary" id="pack">Packed and sent to till</button></div>';
+      if (o.proof) h += `<h3>Proof of delivery</h3><p>Received by <b>${esc(o.proof.name)}</b>, ${new Date(o.proof.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}. The driver confirmed they are older than 14.</p>${sigSvg(o.proof.strokes, 'class="sig" role="img" aria-label="Signature"')}`;
       h += `<h3>Order history</h3><ol class="log">${(c.log || []).map(l => `<li><time>${new Date(l.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time> ${esc(l.t)}</li>`).join('')}</ol>`;
     }
     if (c.draft?.notes) h += `<h3>Private notes</h3><p>${esc(c.draft.notes)}</p>`;
@@ -274,8 +289,15 @@ function pharmacist() {
     else if (till && is('release', 'paid') && o.fulfil === 'delivery') { if (!o.packed) return no('The pharmacist has not packed this yet.'); delete o.failed; o.via = m.via === 'courier' ? 'courier' : 'driver'; log(c, o.via === 'courier' ? 'Courier booked and parcel handed over (demo)' : 'Till handed the parcel to our driver'); set(c, 'out'); }
     else if ((till && is('handover', 'paid') && o.fulfil === 'collect') || (!till && is('handover', 'out'))) {
       if (!o.packed) return no('The pharmacist has not packed this yet.');
+      const sig = till ? null : cleanSig(m.sig);
+      if (!till) {
+        if (text(m.name, 60).length < 2) return no('Enter the name of the person receiving this.');
+        if (m.adult !== true) return no('Only hand this to someone older than 14. Otherwise return it to the pharmacy.');
+        if (!sig) return no('Ask them to sign in the box.');
+      }
       if (text(m.pin, 4) !== o.pin) return no('That PIN does not match.');
-      log(c, till ? 'Patient collected in store' : 'Delivered, PIN confirmed'); set(c, 'done');
+      if (!till) o.proof = { name: text(m.name, 60), strokes: sig, at: Date.now() };
+      log(c, till ? 'Patient collected in store' : 'Delivered to ' + o.proof.name + ', signed, PIN confirmed'); set(c, 'done');
     } else if (!till && is('fail', 'out')) { o.failed = text(m.reason, 100) || 'Could not deliver'; log(c, 'Delivery failed: ' + o.failed); set(c, 'paid'); }
   }
 
@@ -477,7 +499,7 @@ function staff(role, code, key) {
   document.body.className = 'staffer ' + role;
   shopNote = role === 'till' ? ', till' : ', driver'; setShop();
   document.title = role === 'till' ? 'Till' : 'Driver';
-  let orders = null, errs = {}, peer, conn, timer, denied = false;
+  let orders = null, errs = {}, ink = {}, peer, conn, timer, denied = false;
   const slip = document.createElement('section'); slip.id = 'slip'; document.body.append(slip);
   const send = (id, a, more = {}) => { if (!conn?.open) { errs[id] = 'Not connected. Try again in a moment.'; return draw(); } delete errs[id]; conn.send({ t: 'do', id, a, ...more }); };
   const val = id => document.getElementById(id)?.value.trim() || '';
@@ -486,15 +508,25 @@ function staff(role, code, key) {
     if (denied) { app.innerHTML = '<div class="empty"><h2>This link is not valid</h2><p>Ask the pharmacist for a new one.</p></div>'; return; }
     if (!orders) { app.innerHTML = '<div class="empty"><h2>Connecting to the pharmacy…</h2><p>The pharmacist screen must be open.</p></div>'; return; }
     // Redrawing must not wipe what the cashier is typing.
-    const typed = Object.fromEntries($$('input[id], select[id]', app).map(x => [x.id, x.value])), focus = document.activeElement?.id;
+    const typed = Object.fromEntries($$('input[id], select[id]', app).map(x => [x.id, x.type === 'checkbox' ? x.checked : x.value])), focus = document.activeElement?.id;
     app.innerHTML = role === 'till' ? till() : driver();
-    for (const [id, v] of Object.entries(typed)) { const x = document.getElementById(id); if (x) x.value = v; }
+    for (const [id, v] of Object.entries(typed)) { const x = document.getElementById(id); if (x) x[typeof v === 'boolean' ? 'checked' : 'value'] = v; }
     if (focus) document.getElementById(focus)?.focus();
     $$('[data-a]', app).forEach(b => b.onclick = () => {
       const id = b.dataset.id, a = b.dataset.a;
       if (a === 'slip') return print(orders.find(o => o.id === id));
-      send(id, a, { amount: val('amt-' + id), pin: val('pin-' + id), reason: val('why-' + id), via: b.dataset.via });
+      send(id, a, { amount: val('amt-' + id), pin: val('pin-' + id), reason: val('why-' + id), via: b.dataset.via, name: val('who-' + id), adult: !!document.getElementById('age-' + id)?.checked, sig: ink[id] });
     });
+    $$('[data-pad]', app).forEach(pad);
+  }
+  function pad(svg) {
+    const id = svg.dataset.pad, strokes = ink[id] ||= [], paint = () => svg.firstElementChild.setAttribute('d', sigPath(strokes));
+    let line = null;
+    const at = e => { const b = svg.getBoundingClientRect(); return [Math.round((e.clientX - b.left) / b.width * 1000), Math.round((e.clientY - b.top) / b.height * 360)].map((n, i) => Math.min(i ? 360 : 1000, Math.max(0, n))); };
+    svg.onpointerdown = e => { e.preventDefault(); svg.setPointerCapture(e.pointerId); strokes.push(line = [at(e)]); paint(); };
+    svg.onpointermove = e => { if (!line) return; const p = at(e), q = line.at(-1); if (Math.hypot(p[0] - q[0], p[1] - q[1]) >= 6) { line.push(p); paint(); } };
+    svg.onpointerup = svg.onpointercancel = () => { line = null; };
+    document.getElementById('wipe-' + id).onclick = () => { strokes.length = 0; paint(); };
   }
   const btn = (o, a, t, main) => `<button data-a="${a}" data-id="${esc(o.id)}" class="${main ? 'primary' : ''}">${t}</button>`;
   const inp = (o, k, label, extra = '') => `<label>${label}<input id="${k}-${esc(o.id)}" autocomplete="off" ${extra}></label>`;
@@ -524,6 +556,9 @@ function staff(role, code, key) {
     if (!orders.length) return '<div class="empty"><h2>No deliveries</h2><p>Parcels appear here when the till hands them over.</p></div>';
     return `<h1>${orders.length} to deliver</h1>` + orders.map(o => `<article class="ticket"><h3>${esc(o.ref)} ${esc(o.name)}</h3>${o.via === 'courier' ? '<p class="hint">Courier job (demo)</p>' : ''}<p class="addr">${esc(o.address)}</p>
       <div class="actions"><a class="btn" target="_blank" rel="noopener noreferrer" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(o.address)}">Open map</a><a class="btn" href="tel:${esc(o.phone.replace(/[^0-9+]/g, ''))}">Call</a></div>
+      <div class="handover"><h4>Handover</h4>${inp(o, 'who', 'Received by (name)', 'maxlength="60"')}
+      <label class="tick"><input type="checkbox" id="age-${esc(o.id)}"> They are older than 14</label>
+      <p class="siglabel">Signature<button type="button" class="quiet" id="wipe-${esc(o.id)}">Clear</button></p>${sigSvg(ink[o.id] || [], `class="sig pad" data-pad="${esc(o.id)}" role="img" aria-label="Sign here"`)}</div>
       <div class="actions">${pin(o)}${btn(o, 'handover', 'Delivered', 1)}</div><p class="err" role="alert">${esc(errs[o.id] || '')}</p>
       <details><summary>Could not deliver</summary><label>Reason<select id="why-${esc(o.id)}"><option>Nobody home</option><option>Wrong address</option><option>Patient refused it</option><option>Unsafe to deliver</option></select></label>${btn(o, 'fail', 'Return to pharmacy')}</details></article>`).join('');
   }
