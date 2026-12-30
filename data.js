@@ -27,3 +27,6 @@ const PERMIT_MAX = 5;   // with the Health Department permit (PCDT)
 const CONDITIONS = { pregnant: 'Pregnant or breastfeeding', asthma: 'Asthma', bp: 'High blood pressure or heart disease', ulcer: 'Stomach ulcer', kidney: 'Kidney disease', liver: 'Liver disease' };
 const RED_FLAGS = ['Chest pain', 'Struggling to breathe', 'Swelling of the face, lips or tongue', 'Sudden weakness, confusion or slurred speech', 'Heavy bleeding, fainting or a seizure'];
 const SAMPLE = { name: 'Thandi Sample', age: '34', phone: '000 000 0000', address: '12 Example Street, Sampleville', issue: 'Blocked nose, itchy eyes and sneezing', duration: '3 days', allergies: 'Aspirin', meds: 'None', conditions: ['asthma'] };
+
+// Relay connector (pharmacy-relay on Cloudflare). Blank means direct connections only.
+const RELAY_URL = 'https://pharmacy-relay.video-consult-demo.workers.dev/';

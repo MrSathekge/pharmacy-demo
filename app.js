@@ -70,6 +70,28 @@ $('#hang', stage).onclick = () => endCall();
 $('#mic', stage).onclick = e => { const t = media?.getAudioTracks()[0]; if (t) { t.enabled = !t.enabled; e.target.textContent = t.enabled ? 'Mute' : 'Unmute'; } };
 $('#cam', stage).onclick = e => { const t = media?.getVideoTracks()[0]; if (t) { t.enabled = !t.enabled; e.target.textContent = t.enabled ? 'Camera off' : 'Camera on'; } };
 
+/* ---------- network ---------- */
+// Direct connections are tried first. The relay carries the call when a network blocks them.
+const peers = new Set();
+let ice = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+async function freshIce() {
+  if (!RELAY_URL) return;
+  try {
+    let res;
+    for (let i = 0; i < 3 && !res?.ok; i++) res = await fetch(RELAY_URL, { signal: AbortSignal.timeout(2500) }).catch(() => null);
+    if (!res?.ok) throw new Error('relay ' + (res ? res.status : 'timeout'));
+    ice = (await res.json()).iceServers;
+    peers.forEach(p => { p.options.config = { ...p.options.config, iceServers: ice }; });
+  } catch (e) { console.warn('Relay not available yet, trying again shortly', e.message); setTimeout(freshIce, 5000); }
+}
+const iceReady = freshIce();
+setInterval(freshIce, 60 * 60 * 1000);
+function makePeer(id) {
+  const p = new Peer(id, { config: { iceServers: ice } });
+  peers.add(p); p.on('close', () => peers.delete(p));
+  return p;
+}
+
 /* ---------- shared ---------- */
 const LABEL = { waiting: 'Waiting', in_call: 'In consult', ordered: 'Awaiting payment', till: 'Paying at till', claim: 'Medical aid check', paid: 'Paid', out: 'With driver', done: 'Complete', advice: 'Advice given', referred: 'Referred' };
 const lines = o => `<ul class="lines">${o.items.map(i => `<li><span>${i.qty} × ${esc(i.name)}<small>${esc(i.directions)}</small></span><b>${rand(i.qty * i.price)}</b></li>`).join('')}</ul>`;
@@ -280,8 +302,9 @@ function pharmacist() {
     }
   }
   onCallEnd = () => { callCase = null; if (S.cases[current]) show(); };
-  function start() {
-    net('Connecting…'); peer = new Peer('rxdemo-' + S.code);
+  function start() { net('Connecting…'); iceReady.then(begin); }
+  function begin() {
+    peer = makePeer('rxdemo-' + S.code);
     const me = peer;
     peer.on('open', () => net('Online', true));
     peer.on('connection', k => { k.on('data', m => receive(k, m)); k.on('close', () => { staffConns.delete(k); if (conns[k.caseId] === k) { delete conns[k.caseId]; if (callCase === k.caseId) endCall(); queue(); } }); });
@@ -300,7 +323,7 @@ function patient(code) {
   document.body.className = 'phone';
   const KEY = 'pharmacy-demo-patient-' + code;
   let me; try { me = JSON.parse(sessionStorage.getItem(KEY)); } catch { me = null; }
-  let view = null, peer, conn, timer, joined = false, checkout = null, choice = { fulfil: 'delivery', how: 'card' };
+  let view = null, why = '', peer, conn, timer, joined = false, checkout = null, choice = { fulfil: 'delivery', how: 'card' };
   app.innerHTML = '<div id="top"></div><div id="body"></div>';
   $('#body').before(stage);
   const body = $('#body');
@@ -334,7 +357,12 @@ function patient(code) {
   function draw() {
     const v = view;
     if (v?.status !== 'ordered') checkout = null;
-    if (!v) { body.innerHTML = '<div class="wait"><h1>Connecting to the pharmacy…</h1><p>Keep this page open.</p></div>'; return; }
+    if (!v) {
+      body.innerHTML = why === 'link' ? '<div class="wait"><h1>We cannot find the pharmacy</h1><p>This link may be old, or the pharmacist screen is closed. Ask the pharmacy for a new link, or scan the code on their screen.</p><p class="hint">Still trying…</p></div>'
+        : why === 'network' ? '<div class="wait"><h1>Your network is blocking the connection</h1><p>Switch between Wi-Fi and mobile data. This page will keep trying.</p></div>'
+        : '<div class="wait"><h1>Connecting to the pharmacy…</h1><p>Keep this page open.</p></div>';
+      return;
+    }
     const o = v.order, msg = v.message ? `<blockquote><b>From your pharmacist</b><p>${esc(v.message)}</p></blockquote>` : '';
     if (v.status === 'waiting') body.innerHTML = `<div class="wait"><p>You are number</p><strong class="big">${v.ahead + 1}</strong><h1>in the queue</h1><p>The video opens here when the pharmacist is ready. Keep this page open.</p>${mediaNote ? `<p class="warn">${esc(mediaNote)}</p>` : ''}</div>`;
     else if (v.status === 'in_call') body.innerHTML = '<div class="wait"><h1>You are with the pharmacist</h1><p>Anything they recommend will appear here.</p></div>';
@@ -405,22 +433,23 @@ function patient(code) {
       }, 1200);
     };
   }
+  const stuck = w => { if (why !== w) { why = w; if (me && !view) draw(); } };
   function retry() { clearTimeout(timer); timer = setTimeout(connect, 3000); }
   function connect() {
     clearTimeout(timer);
     if (!me) return;
     if (!peer || peer.destroyed) {
-      net('Connecting…'); peer = new Peer();
-      peer.on('open', connect);
+      net('Connecting…'); peer = makePeer();
+      peer.on('open', () => iceReady.then(connect));
       peer.on('call', async c => { await getMedia(); c.answer(media); attach(c); });
-      peer.on('error', e => { net(e.type === 'peer-unavailable' ? 'Pharmacy is offline. Retrying…' : 'Connection problem. Retrying…'); retry(); });
+      peer.on('error', e => { const off = e.type === 'peer-unavailable'; net(off ? 'Pharmacy is offline. Retrying…' : 'Connection problem. Retrying…'); stuck(off ? 'link' : 'network'); retry(); });
       return;
     }
     if (peer.disconnected) { peer.reconnect(); return retry(); }
     if (!peer.open || conn?.open) return;
     const k = conn = peer.connect('rxdemo-' + code, { reliable: true });
-    timer = setTimeout(() => { if (!k.open) { k.close(); connect(); } }, 12000);
-    k.on('open', () => { clearTimeout(timer); net('Connected', true); k.send(joined ? { t: 'resume', id: me.id } : { t: 'join', id: me.id, intake: me.intake }); });
+    timer = setTimeout(() => { if (!k.open) { net('Network blocked. Retrying…'); stuck('network'); k.close(); connect(); } }, 12000);
+    k.on('open', () => { clearTimeout(timer); why = ''; net('Connected', true); k.send(joined ? { t: 'resume', id: me.id } : { t: 'join', id: me.id, intake: me.intake }); });
     k.on('data', m => {
       if (conn !== k) return;
       if (m.t === 'view') { if (!joined && checkout?.state === 'busy') checkout.state = ''; joined = true; const same = JSON.stringify(m.v) === JSON.stringify(view); view = m.v; if (!same) draw(); }
@@ -494,14 +523,14 @@ function staff(role, code, key) {
   function connect() {
     clearTimeout(timer);
     if (!peer || peer.destroyed) {
-      net('Connecting…'); peer = new Peer(); peer.on('open', connect);
+      net('Connecting…'); peer = makePeer(); peer.on('open', () => iceReady.then(connect));
       peer.on('error', e => { net(e.type === 'peer-unavailable' ? 'Pharmacist screen is closed. Retrying…' : 'Connection problem. Retrying…'); retry(); });
       return;
     }
     if (peer.disconnected) { peer.reconnect(); return retry(); }
     if (!peer.open || conn?.open) return;
     const k = conn = peer.connect('rxdemo-' + code, { reliable: true });
-    timer = setTimeout(() => { if (!k.open) { k.close(); connect(); } }, 12000);
+    timer = setTimeout(() => { if (!k.open) { net('Network blocked. Retrying…'); k.close(); connect(); } }, 12000);
     k.on('open', () => { clearTimeout(timer); net('Connected', true); k.send({ t: 'staff', role, key }); });
     k.on('data', m => {
       if (conn !== k) return;
