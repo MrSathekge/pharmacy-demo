@@ -10,25 +10,41 @@ const text = (v, n = 300) => String(v ?? '').trim().slice(0, n);
 
 /* ---------- camera ---------- */
 let media = null, mediaNote = '';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+// A camera can hand over a track that never sends a picture. Give it a moment before trusting it.
+async function sending(m) {
+  const t = m.getVideoTracks()[0];
+  for (let i = 0; t.muted && i < 15; i++) await sleep(200);
+  return t.readyState === 'live' && !t.muted;
+}
 async function getMedia() {
-  if (media) return media;
-  const tries = [{ video: { width: 640, facingMode: 'user' }, audio: true }, { audio: true }];
-  for (const c of tries) {
+  const cam = media && !media.fallback && media.getVideoTracks()[0];
+  if (cam && cam.readyState === 'live' && !cam.muted) return media;
+  media?.getTracks().forEach(t => t.stop());
+  $('#mic', stage).textContent = 'Mute'; $('#cam', stage).textContent = 'Camera off';
+  for (let i = 0; i < 3; i++) {
     try {
-      const got = await navigator.mediaDevices.getUserMedia(c);
-      mediaNote = c.video ? '' : 'No camera found, so you are on sound only.';
-      if (!c.video) placeholder().getVideoTracks().forEach(t => got.addTrack(t));
-      return media = got;
-    } catch (e) { /* try the next option */ }
+      const got = await navigator.mediaDevices.getUserMedia({ video: { width: 640, facingMode: 'user' }, audio: true });
+      if (await sending(got)) { mediaNote = ''; return media = got; }
+      got.getTracks().forEach(t => t.stop());
+    } catch (e) { if (['NotAllowedError', 'NotFoundError', 'TypeError'].includes(e.name)) break; }
+    await sleep(700);
   }
-  mediaNote = 'Camera and microphone are blocked or missing. Allow them in the browser, then reload.';
-  return media = placeholder();
+  media = placeholder();
+  try {
+    (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach(t => media.addTrack(t));
+    mediaNote = 'Your camera did not start, so you are on sound only.';
+  } catch (e) { mediaNote = 'Camera and microphone are blocked or missing. Allow them in the browser, then reload.'; }
+  media.fallback = true;
+  return media;
 }
 function placeholder() {
   const c = Object.assign(document.createElement('canvas'), { width: 640, height: 480 }), g = c.getContext('2d');
   const draw = () => { g.fillStyle = '#17443c'; g.fillRect(0, 0, 640, 480); g.fillStyle = '#fff'; g.font = '32px sans-serif'; g.textAlign = 'center'; g.fillText('Camera off', 320, 250); };
-  draw(); setInterval(draw, 500);
-  return c.captureStream(5);
+  draw(); const timer = setInterval(draw, 500);
+  const m = c.captureStream(5), t = m.getVideoTracks()[0], stop = t.stop.bind(t);
+  t.stop = () => { clearInterval(timer); stop(); };
+  return m;
 }
 const stage = document.createElement('section');
 stage.className = 'stage'; stage.hidden = true;
