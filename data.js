@@ -1,5 +1,5 @@
 // Everything you would change for a different pharmacy is in this file.
-const PHARMACY = { name: 'Corner Pharmacy', pharmacist: 'Your pharmacist', deliveryFee: 60 };
+const PHARMACY = { name: 'XYZA Pharmacy', pharmacist: 'Your pharmacist', deliveryFee: 60 };
 
 // Sample list, prices and schedules. A pharmacist must replace these before any real use.
 // caution: patient conditions (see CONDITIONS). allergy: words to look for in the allergy box.

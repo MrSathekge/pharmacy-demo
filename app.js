@@ -4,7 +4,10 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const rand = n => 'R' + Number(n).toFixed(2);
 const app = $('#app');
-$('#brand').textContent = PHARMACY.name;
+// The pharmacist sets the name for each showing. Patients get it from their link, and every screen follows changes live.
+let shop = PHARMACY.name, shopNote = '';
+const setShop = n => { shop = String(n ?? '').trim().slice(0, 40) || PHARMACY.name; $('#brand').textContent = shop + shopNote; };
+setShop();
 const net = (t, ok) => { $('#net').textContent = t; $('#net').className = ok ? 'ok' : ''; };
 const text = (v, n = 300) => String(v ?? '').trim().slice(0, n);
 
@@ -112,9 +115,13 @@ function pharmacist() {
   const save = () => localStorage.setItem(KEY, JSON.stringify(S));
   save();
   const conns = {}, staffConns = new Set(); let current = null, callCase = null, peer;
-  const base = location.href.split('#')[0], link = base + '#p=' + S.code;
+  const NAME = 'pharmacy-demo-name', base = location.href.split('#')[0];
+  setShop(localStorage.getItem(NAME));
+  const makeLink = () => base + '#p=' + S.code + (shop === PHARMACY.name ? '' : '&n=' + encodeURIComponent(shop));
+  let link = makeLink();
   const local = ['localhost', '127.0.0.1'].includes(location.hostname);
   app.innerHTML = `<aside><h1>Patients</h1><div id="queue"></div>
+    <label class="shop">Pharmacy name<input id="shop" maxlength="40" placeholder="${esc(PHARMACY.name)}" value="${shop === PHARMACY.name ? '' : esc(shop)}"><small>Set this before you share the patient link.</small></label>
     <details id="invite" open><summary>Patient link</summary><div id="qr"></div><input id="link" readonly aria-label="Patient link" value="${esc(link)}"><button id="copy">Copy link</button>
     ${local ? '<p class="hint">This link only works on this computer. Put the demo online to use a phone.</p>' : ''}</details>
     <details open><summary>Staff screens</summary>${['till', 'driver'].map(x => `<div class="staff"><a target="_blank" rel="noopener" href="${esc(base + '#' + x[0] + '=' + S.code + '-' + S[x])}">Open ${x} screen</a><button data-copy="${x}">Copy link</button></div>`).join('')}<p class="hint">Open these on this computer, or send the link to another phone or laptop.</p></details>
@@ -122,6 +129,11 @@ function pharmacist() {
     <button id="reset" class="quiet">Clear demo</button></aside><div id="work"><div id="info"></div><div id="act"></div></div>`;
   $('#work').insertBefore(stage, $('#act'));
   if (!local) $('#qr').innerHTML = qrSvg(link);
+  $('#shop').oninput = e => {
+    setShop(e.target.value); localStorage.setItem(NAME, shop === PHARMACY.name ? '' : shop);
+    link = makeLink(); $('#link').value = link; $('#copy').textContent = 'Copy link'; if (!local) $('#qr').innerHTML = qrSvg(link);
+    Object.keys(conns).forEach(id => S.cases[id] && push(S.cases[id])); staffConns.forEach(sendStaff);
+  };
   $$('[data-copy]').forEach(b => b.onclick = async () => { try { await navigator.clipboard.writeText(base + '#' + b.dataset.copy[0] + '=' + S.code + '-' + S[b.dataset.copy]); b.textContent = 'Copied'; } catch { b.textContent = 'Copy failed'; } });
   $('#copy').onclick = async e => { try { await navigator.clipboard.writeText(link); e.target.textContent = 'Copied'; } catch { $('#link').select(); } };
   const allowed = m => m.s <= MAX_SCHEDULE || (!!S.permit && m.s <= PERMIT_MAX && !!m.treats);
@@ -138,7 +150,7 @@ function pharmacist() {
     save();
     const k = conns[c.id];
     staffConns.forEach(sendStaff);
-    if (k?.open) k.send({ t: 'view', v: { num: c.num, status: c.status, message: c.message, order: c.order, ahead: Object.values(S.cases).filter(x => x.status === 'waiting' && x.num < c.num).length } });
+    if (k?.open) k.send({ t: 'view', shop, v: { num: c.num, status: c.status, message: c.message, order: c.order, ahead: Object.values(S.cases).filter(x => x.status === 'waiting' && x.num < c.num).length } });
   }
   function set(c, status) {
     c.status = status; push(c);
@@ -242,7 +254,7 @@ function pharmacist() {
     const orders = k.role === 'till'
       ? all.map(({ id, status, intake, order: o }) => ({ id, status, name: intake.name, ref: o.ref, items: o.items.map(({ name, qty, price }) => ({ name, qty, price, directions: '' })), subtotal: o.subtotal, fulfil: o.fulfil, covered: o.covered, scheme: o.scheme, member: o.member, packed: !!o.packed, paid: o.paid, via: o.via, failed: o.failed, change: o.change }))
       : all.filter(c => c.status === 'out').map(({ id, status, intake, order: o }) => ({ id, status, ref: o.ref, via: o.via, name: intake.name, phone: intake.phone, address: intake.address }));
-    k.send({ t: 'orders', orders });
+    k.send({ t: 'orders', shop, orders });
   }
   function staffAction(k, m) {
     const c = S.cases[text(m.id, 60)], o = c?.order, till = k.role === 'till';
@@ -415,7 +427,7 @@ function patient(code) {
   }
   function pageCheckout(o) {
     const amount = rand(due({ ...o, fulfil: choice.fulfil })), card = choice.how === 'card', busy = checkout.state === 'busy';
-    body.innerHTML = `<div class="checkout"><p class="test">Test payment. No money moves.</p><p>${esc(PHARMACY.name)}, order ${esc(o.ref)}</p><strong class="amount">${amount}</strong>
+    body.innerHTML = `<div class="checkout"><p class="test">Test payment. No money moves.</p><p>${esc(shop)}, order ${esc(o.ref)}</p><strong class="amount">${amount}</strong>
       ${checkout.state === 'declined' ? '<p class="warn" role="alert">Payment declined by the test bank. Choose the approved option and try again.</p>' : ''}
       <form>${card ? '<label>Card number<input value="4242 4242 4242 4242" readonly></label><div class="row"><label class="grow">Expiry<input value="12 / 30" readonly></label><label class="grow">CVV<input value="123" readonly></label></div>' : '<label>Bank<input value="Test Bank" readonly></label><label>Account<input value="Everyday account (sample)" readonly></label>'}
       <fieldset class="pick"><legend>What should the test bank do?</legend><label><input type="radio" name="res" value="ok" checked> Approve</label><label><input type="radio" name="res" value="no"> Decline</label></fieldset>
@@ -452,7 +464,7 @@ function patient(code) {
     k.on('open', () => { clearTimeout(timer); why = ''; net('Connected', true); k.send(joined ? { t: 'resume', id: me.id } : { t: 'join', id: me.id, intake: me.intake }); });
     k.on('data', m => {
       if (conn !== k) return;
-      if (m.t === 'view') { if (!joined && checkout?.state === 'busy') checkout.state = ''; joined = true; const same = JSON.stringify(m.v) === JSON.stringify(view); view = m.v; if (!same) draw(); }
+      if (m.t === 'view') { setShop(m.shop); if (!joined && checkout?.state === 'busy') checkout.state = ''; joined = true; const same = JSON.stringify(m.v) === JSON.stringify(view); view = m.v; if (!same) draw(); }
       if (m.t === 'gone') { sessionStorage.removeItem(KEY); me = view = null; joined = false; form(); }
     });
     k.on('close', () => { if (conn === k) { if (checkout?.state === 'busy') { checkout.state = ''; draw(); } net('Reconnecting…'); retry(); } });
@@ -463,7 +475,7 @@ function patient(code) {
 /* ---------- till and driver ---------- */
 function staff(role, code, key) {
   document.body.className = 'staffer ' + role;
-  $('#brand').textContent = PHARMACY.name + (role === 'till' ? ', till' : ', driver');
+  shopNote = role === 'till' ? ', till' : ', driver'; setShop();
   document.title = role === 'till' ? 'Till' : 'Driver';
   let orders = null, errs = {}, peer, conn, timer, denied = false;
   const slip = document.createElement('section'); slip.id = 'slip'; document.body.append(slip);
@@ -516,7 +528,7 @@ function staff(role, code, key) {
       <details><summary>Could not deliver</summary><label>Reason<select id="why-${esc(o.id)}"><option>Nobody home</option><option>Wrong address</option><option>Patient refused it</option><option>Unsafe to deliver</option></select></label>${btn(o, 'fail', 'Return to pharmacy')}</details></article>`).join('');
   }
   function print(o) {
-    slip.innerHTML = `<h2>${esc(PHARMACY.name)}</h2><p>DEMO SLIP, NOT A TAX INVOICE</p><p>${esc(o.ref)}<br>${esc(o.name)}<br>${new Date().toLocaleString()}</p>${lines(o)}${totals(o)}${o.paid.map(p => row(esc(p.how), rand(p.amount))).join('')}${o.change ? row('Change', rand(o.change)) : ''}`;
+    slip.innerHTML = `<h2>${esc(shop)}</h2><p>DEMO SLIP, NOT A TAX INVOICE</p><p>${esc(o.ref)}<br>${esc(o.name)}<br>${new Date().toLocaleString()}</p>${lines(o)}${totals(o)}${o.paid.map(p => row(esc(p.how), rand(p.amount))).join('')}${o.change ? row('Change', rand(o.change)) : ''}`;
     window.print();
   }
   function retry() { clearTimeout(timer); if (!denied) timer = setTimeout(connect, 3000); }
@@ -534,7 +546,7 @@ function staff(role, code, key) {
     k.on('open', () => { clearTimeout(timer); net('Connected', true); k.send({ t: 'staff', role, key }); });
     k.on('data', m => {
       if (conn !== k) return;
-      if (m.t === 'orders') { const same = JSON.stringify(m.orders) === JSON.stringify(orders); orders = m.orders; if (!same) { errs = {}; draw(); } }
+      if (m.t === 'orders') { setShop(m.shop); const same = JSON.stringify(m.orders) === JSON.stringify(orders); orders = m.orders; if (!same) { errs = {}; draw(); } }
       if (m.t === 'err') { errs[m.id] = m.msg; draw(); }
       if (m.t === 'denied') { denied = true; net('Not allowed'); draw(); peer.destroy(); }
     });
@@ -545,5 +557,6 @@ function staff(role, code, key) {
 
 /* ---------- start ---------- */
 addEventListener('hashchange', () => location.reload());
-const [, who, code, key] = location.hash.match(/^#([ptd])=([a-z0-9]{8})(?:-([a-z0-9]{8}))?$/) || [];
+const [, who, code, key, named] = location.hash.match(/^#([ptd])=([a-z0-9]{8})(?:-([a-z0-9]{8}))?(?:&n=(.*))?$/) || [];
+if (named) try { setShop(decodeURIComponent(named)); } catch { /* damaged link: keep the default name */ }
 if (who === 'p') patient(code); else if (who) staff(who === 't' ? 'till' : 'driver', code, key); else pharmacist();
